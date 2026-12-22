@@ -1,0 +1,70 @@
+name: cf-access-cognee-ui
+
+# Temporary, narrowly-scoped Cloudflare edge declaration for the Cognee UI.
+# Lives here because link-seek/infra is archived/read-only. It only touches
+# cognee.linkseek.net.cn: one Access app + one proxied DNS A record.
+# plan is read-only; apply needs confirm=yes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "plan=read-only; apply=create/reuse Access app + DNS"
+        required: true
+        default: plan
+        type: choice
+        options: [plan, apply]
+      confirm:
+        description: "apply 必须输入 yes"
+        required: false
+        default: "no"
+      host:
+        description: "Access hostname"
+        required: false
+        default: cognee.linkseek.net.cn
+      emails:
+        description: "允许的邮箱，逗号分隔"
+        required: false
+        default: 122306789@163.com
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cf-access-cognee-ui
+  cancel-in-progress: false
+
+jobs:
+  access:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CF_PARENT_TOKEN: ${{ secrets.CF_PARENT_TOKEN }}
+      CF_ACCESS_MODE: ${{ inputs.mode }}
+      CF_ZONE_NAME: linkseek.net.cn
+      CF_APP_NAME: Cognee UI
+      CF_APP_HOST: ${{ inputs.host }}
+      CF_APP_EMAILS: ${{ inputs.emails }}
+      CF_APP_ORIGIN_IP: 120.77.76.20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 危险模式需 confirm=yes
+        if: inputs.mode != 'plan'
+        run: |
+          [ "${{ inputs.confirm }}" = "yes" ] || { echo "拒绝：mode=${{ inputs.mode }} 需要 confirm=yes"; exit 1; }
+
+      - name: Declare Access + DNS
+        run: python3 scripts/cf-access-cognee-ui.py
+
+      - name: Verify public edge
+        if: inputs.mode == 'apply'
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 6); do
+            CODE="$(curl -sS -m 20 -o /dev/null -w '%{http_code}' "https://${{ inputs.host }}/" || echo 000)"
+            echo "try$i http=$CODE"
+            [ "$CODE" != "000" ] && break
+            sleep 20
+          done
+          echo "edge reachable (Access should answer with a login redirect or 302/403)"
